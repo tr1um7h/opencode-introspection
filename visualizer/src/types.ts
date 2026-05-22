@@ -1,0 +1,165 @@
+// ── JSONL Raw Schema ──
+
+export interface TurnStart {
+  type: 'turn_start';
+  timestamp: string;
+  sessionID: string;
+  conversationID: string;
+  turnIndex: number;
+  input: {
+    system: string[];
+    messages: Message[];
+  };
+}
+
+export interface TurnComplete {
+  type: 'turn_complete';
+  timestamp: string;
+  sessionID: string;
+  conversationID: string;
+  turnIndex: number;
+  output: {
+    message: OutputMessage;
+    parts: OutputPart[];
+  };
+}
+
+export type JsonlLine = TurnStart | TurnComplete;
+
+// ── Message Schema ──
+
+export interface ModelInfo {
+  id?: string;
+  providerID: string;
+  modelID?: string;
+  variant?: string;
+}
+
+export interface TokenInfo {
+  input: number;
+  output: number;
+  reasoning: number;
+  cache: {
+    read: number;
+    write: number;
+  };
+}
+
+export interface MessageInfo {
+  id: string;
+  sessionID: string;
+  role: 'user' | 'assistant';
+  agent: string;
+  model?: ModelInfo;
+  tokens?: TokenInfo;
+  cost?: number;
+  finish?: 'stop' | 'tool-calls';
+  time?: {
+    created: number;
+    completed?: number;
+  };
+  error?: {
+    name: string;
+    data: { message: string; statusCode?: number };
+  };
+  parentID?: string;
+  mode?: string;
+  path?: { cwd: string; root: string };
+}
+
+export interface TextPart {
+  type: 'text';
+  text: string;
+  id?: string;
+  sessionID?: string;
+  messageID?: string;
+}
+
+export interface ToolUsePart {
+  type: 'tool-use';
+  id: string;
+  name: string;
+  input: Record<string, unknown>;
+}
+
+export interface StepStartPart {
+  type: 'step-start';
+}
+
+export interface ReasoningPart {
+  type: 'reasoning';
+  text: string;
+}
+
+export interface StepFinishPart {
+  type: 'step-finish';
+}
+
+export interface PatchPart {
+  type: 'patch';
+  [key: string]: unknown;
+}
+
+export type Part =
+  | TextPart
+  | ToolUsePart
+  | StepStartPart
+  | ReasoningPart
+  | StepFinishPart
+  | PatchPart
+  | { type: string; [key: string]: unknown };
+
+export interface Message {
+  info: MessageInfo;
+  parts: Part[];
+}
+
+// ── Output Schema ──
+
+export interface OutputMessage {
+  id: string;
+  sessionID: string;
+  role: 'assistant';
+  model: ModelInfo;
+  agent: string;
+  tokens: TokenInfo;
+  cost: number;
+  finish: 'stop' | 'tool-calls';
+}
+
+export interface ThinkingPart {
+  type: 'thinking';
+  text: string;
+}
+
+export interface TextOutputPart {
+  type: 'text';
+  text: string;
+}
+
+export interface ToolInvocationPart {
+  type: 'tool-invocation';
+  tool: string;
+  input: Record<string, unknown>;
+  state: 'completed' | 'error' | 'running';
+  output: {
+    structured: unknown;
+    content: Array<{ type: string; text: string }>;
+  };
+}
+
+export type OutputPart = ThinkingPart | TextOutputPart | ToolInvocationPart;
+
+// ── Parsed Turn ──
+
+export interface Turn {
+  turnIndex: number;
+  startTimestamp: string;
+  endTimestamp: string;
+  sessionID: string;
+  conversationID: string;
+  system: string[];
+  inputMessages: Message[];
+  outputParts: OutputPart[];
+  outputMeta: OutputMessage;
+}
