@@ -381,7 +381,7 @@ const plugin: Plugin = async (ctx) => {
           turnIndex: session.turnIndex,
           output: {
             message: {
-              id: "", // assistant message ID not directly available from events
+              id: (([...(turn.input.messages as MessageWithParts[])].reverse().find(m => m.info?.role === "assistant") as MessageWithParts | undefined)?.info?.id) ?? "",
               sessionID: sid,
               role: "assistant",
               model: turn.model,

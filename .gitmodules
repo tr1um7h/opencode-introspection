@@ -1,0 +1,3 @@
+[submodule "claude-code"]
+	path = vendors/claude-code-main
+	url = https://github.com/tr1um7h/claude-code-main.git
