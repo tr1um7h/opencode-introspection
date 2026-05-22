@@ -48,6 +48,7 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {/* Center: Turn navigation */}
+      {totalTurns > 0 && (
       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-sm)' }}>
         <button
           onClick={onPrev}
@@ -91,6 +92,7 @@ export const Header: React.FC<HeaderProps> = ({
           &gt;
         </button>
       </div>
+      )}
 
       {/* Right: timestamp + agent */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-sm)' }}>

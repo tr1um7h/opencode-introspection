@@ -1,30 +1,21 @@
-// ── JSONL Raw Schema ──
+// ── Log Source ──
 
-export interface TurnStart {
-  type: 'turn_start';
-  timestamp: string;
+export type LogSource = 'opencode' | 'claude-code';
+
+// ── Parsed Turn (unified) ──
+
+export interface Turn {
+  turnIndex: number;
+  startTimestamp: string;
+  endTimestamp: string;
   sessionID: string;
   conversationID: string;
-  turnIndex: number;
-  input: {
-    system: string[];
-    messages: Message[];
-  };
+  system: string[];
+  inputMessages: Message[];
+  outputParts: OutputPart[];
+  outputMeta: OutputMessage;
+  source: LogSource;
 }
-
-export interface TurnComplete {
-  type: 'turn_complete';
-  timestamp: string;
-  sessionID: string;
-  conversationID: string;
-  turnIndex: number;
-  output: {
-    message: OutputMessage;
-    parts: OutputPart[];
-  };
-}
-
-export type JsonlLine = TurnStart | TurnComplete;
 
 // ── Message Schema ──
 
@@ -142,7 +133,7 @@ export interface ToolInvocationPart {
   tool: string;
   input: Record<string, unknown>;
   state: 'completed' | 'error' | 'running';
-  output: {
+  output?: {
     structured: unknown;
     content: Array<{ type: string; text: string }>;
   };
@@ -150,16 +141,88 @@ export interface ToolInvocationPart {
 
 export type OutputPart = ThinkingPart | TextOutputPart | ToolInvocationPart;
 
-// ── Parsed Turn ──
+// ── Raw JSONL Types (OpenCode) ──
 
-export interface Turn {
-  turnIndex: number;
-  startTimestamp: string;
-  endTimestamp: string;
+export interface OpenCodeTurnStart {
+  type: 'turn_start';
+  timestamp: string;
   sessionID: string;
   conversationID: string;
-  system: string[];
-  inputMessages: Message[];
-  outputParts: OutputPart[];
-  outputMeta: OutputMessage;
+  turnIndex: number;
+  input: {
+    system: string[];
+    messages: Message[];
+  };
+}
+
+export interface OpenCodeTurnComplete {
+  type: 'turn_complete';
+  timestamp: string;
+  sessionID: string;
+  conversationID: string;
+  turnIndex: number;
+  output: {
+    message: OutputMessage;
+    parts: OutputPart[];
+  };
+}
+
+// ── Raw JSONL Types (Claude Code) ──
+
+export interface ClaudeCodeMessage {
+  type: string;
+  message: {
+    role: string;
+    content: string | Array<{ type: string; text?: string; [key: string]: unknown }>;
+  };
+  isMeta?: boolean;
+  uuid: string;
+  timestamp: string;
+}
+
+export interface ClaudeCodeTurnStart {
+  type: 'turn_start';
+  timestamp: string;
+  sessionID: string;
+  conversationID: string;
+  turnIndex: number;
+  input: {
+    system: string[];
+    messages: ClaudeCodeMessage[];
+  };
+}
+
+export interface ClaudeCodeOutputMessage {
+  id: string;
+  sessionID: string;
+  role: string;
+  model: { id?: string; providerID: string; variant?: string };
+  agent: string;
+  tokens: TokenInfo;
+  cost: number;
+  finish: string;
+}
+
+export interface ClaudeCodeOutputPart {
+  type: string;
+  text?: string;
+  tool?: string;
+  input?: Record<string, unknown> | string;
+  state?: string;
+  output?: {
+    structured: unknown;
+    content: Array<{ type: string; text: string }>;
+  };
+}
+
+export interface ClaudeCodeTurnComplete {
+  type: 'turn_complete';
+  timestamp: string;
+  sessionID: string;
+  conversationID: string;
+  turnIndex: number;
+  output: {
+    message: ClaudeCodeOutputMessage;
+    parts: ClaudeCodeOutputPart[];
+  };
 }

@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { Badge } from './Badge';
 import type { LoadedFile } from '../hooks/useJsonlParser';
 
 interface FileLoaderProps {
@@ -86,7 +87,10 @@ export const FileLoader: React.FC<FileLoaderProps> = ({ files, activeFileIndex, 
               }}
               title={`${file.name} (${file.turns.length} turns)`}
             >
-              {file.name}
+              <Badge variant={file.source === 'claude-code' ? 'system' : 'user'}>
+                {file.source === 'claude-code' ? 'CC' : 'OC'}
+              </Badge>
+              {' '}{file.name}
             </button>
           ))}
         </div>

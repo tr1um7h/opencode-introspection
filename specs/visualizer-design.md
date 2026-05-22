@@ -2,37 +2,82 @@
 
 ## Overview
 
-A React-based single-page app for visualizing OpenCode session logs (JSONL format). Users load `.jsonl` files and browse multi-turn AI conversations with system prompts, chat history, and tool invocations — organized by turn with scrollable panels and markdown rendering.
+A React-based single-page app for visualizing AI coding session logs (JSONL format). Supports **both OpenCode and Claude Code** log formats with automatic detection. Users load `.jsonl` files and browse multi-turn AI conversations with system prompts, chat history, and tool invocations — organized by turn with scrollable panels and markdown rendering.
 
-## JSONL Schema
+## Multi-Format Architecture
+
+### Format Detection
+
+The parser auto-detects the log source by inspecting the first `turn_start` entry's `input.messages[0]` keys:
+
+| Source | Detection Heuristic | Message Structure |
+|--------|--------------------|-------------------|
+| **OpenCode** | Has `info` + `parts` keys | `{ info: MessageInfo, parts: Part[] }` |
+| **Claude Code** | Has `message` + `uuid` keys | `{ type, message: { role, content }, uuid, timestamp }` |
+
+### Adapter Pattern
+
+```
+JSONL content
+  → detectFormat(content) → LogSource
+  → parseJsonl(content)
+      ├── format === 'opencode'     → parseOpenCodeJsonl() → adapter/opencode.ts
+      └── format === 'claude-code'  → parseClaudeCodeJsonl() → adapter/claude-code.ts
+  → Turn[] (unified schema)
+```
+
+Each adapter converts its raw JSONL types into a unified `Turn` interface. UI components only consume the unified `Turn` type.
+
+## Unified JSONL Schema (Turn)
+
+All adapters produce this common shape:
+
+```ts
+interface Turn {
+  turnIndex: number
+  startTimestamp: string          // ISO 8601
+  endTimestamp: string            // ISO 8601
+  sessionID: string
+  conversationID: string
+  system: string[]                // Array of system prompt strings
+  inputMessages: Message[]        // Unified message format
+  outputParts: OutputPart[]       // Unified output parts
+  outputMeta: OutputMessage       // Model info, tokens, cost
+  source: LogSource               // 'opencode' | 'claude-code'
+}
+```
+
+## Raw JSONL Schemas
 
 Each JSONL file contains alternating `turn_start` / `turn_complete` lines:
 
 ```
-Line 0: turn_start   → input (system prompts + messages)
+Line 0: turn_start    → input (system prompts + messages)
 Line 1: turn_complete → output (assistant message + parts)
-Line 2: turn_start   → input (accumulated system + messages + prior turns)
+Line 2: turn_start    → input (accumulated system + messages + prior turns)
 Line 3: turn_complete → output
 ...
 ```
 
-### turn_start
+### OpenCode Format
+
+#### turn_start
 
 ```ts
 {
   type: "turn_start"
-  timestamp: string          // ISO 8601
+  timestamp: string
   sessionID: string
   conversationID: string
-  turnIndex: number          // 1-based
+  turnIndex: number
   input: {
-    system: string[]         // Array of system prompt strings
-    messages: Message[]
+    system: string[]
+    messages: Message[]           // { info: MessageInfo, parts: Part[] }
   }
 }
 ```
 
-### Message (input side)
+#### Message (OpenCode input side)
 
 ```ts
 {
@@ -40,8 +85,8 @@ Line 3: turn_complete → output
     id: string
     sessionID: string
     role: "user" | "assistant"
-    agent: string             // e.g. "Sisyphus - Ultraworker"
-    model: { id?: string, providerID: string, modelID?: string, variant?: string }
+    agent: string                 // e.g. "Sisyphus - Ultraworker"
+    model: { id?, providerID, modelID?, variant? }
     tokens?: { input, output, reasoning, cache: { read, write } }
     cost?: number
     finish?: "stop" | "tool-calls"
@@ -55,18 +100,56 @@ Line 3: turn_complete → output
 }
 ```
 
-### Part types (input side)
+#### turn_complete (OpenCode)
 
-| type | fields | description |
-|------|--------|-------------|
-| `text` | `{ type, text, id?, sessionID?, messageID? }` | Text content from user or assistant |
-| `tool-use` | `{ type, id, name, input: Record<string,any> }` | Tool call from assistant |
-| `step-start` | `{ type }` | Step boundary marker |
-| `reasoning` | `{ type, text }` | Reasoning/thinking content |
-| `step-finish` | `{ type }` | Step boundary end marker |
-| `patch` | `{ type, [key: string]: unknown }` | Patch/diff content |
+```ts
+{
+  type: "turn_complete"
+  timestamp: string
+  sessionID: string
+  conversationID: string
+  turnIndex: number
+  output: {
+    message: OutputMessage        // { id, sessionID, role, model, agent, tokens, cost, finish }
+    parts: OutputPart[]
+  }
+}
+```
 
-### turn_complete
+### Claude Code Format
+
+#### turn_start
+
+```ts
+{
+  type: "turn_start"
+  timestamp: string
+  sessionID: string
+  conversationID: string
+  turnIndex: number
+  input: {
+    system: string[]
+    messages: ClaudeCodeMessage[]
+  }
+}
+```
+
+#### ClaudeCodeMessage (raw)
+
+```ts
+{
+  type: string                    // e.g. "user"
+  message: {
+    role: string                  // "user" | "assistant"
+    content: string | Array<{ type: string, text?: string }>
+  }
+  isMeta?: boolean
+  uuid: string
+  timestamp: string
+}
+```
+
+#### turn_complete (Claude Code)
 
 ```ts
 {
@@ -79,25 +162,52 @@ Line 3: turn_complete → output
     message: {
       id: string
       sessionID: string
-      role: "assistant"
-      model: { id?, providerID, modelID?, variant? }
+      role: string
+      model: { id?, providerID: string, variant? }
       agent: string
-      tokens: { input, output, reasoning, cache: { read, write } }
+      tokens: TokenInfo
       cost: number
-      finish: "stop" | "tool-calls"
+      finish: string              // "end_turn" | "tool_use"
     }
-    parts: OutputPart[]
+    parts: ClaudeCodeOutputPart[]
   }
 }
 ```
 
-### OutputPart types
+### Format Mapping (Claude Code → Unified)
+
+| Claude Code Raw | Unified | Conversion |
+|-----------------|---------|------------|
+| `message.content` (string) | `parts: [{ type: 'text', text }]` | Direct wrap |
+| `message.content` (array) | `parts: [{ type: 'text', text }]` | Filter `type=text` blocks |
+| `message.role` | `info.role` | Direct copy |
+| `uuid` | `info.id` | Direct copy |
+| `timestamp` | `info.time.created` | `new Date(timestamp).getTime()` |
+| `finish: "tool_use"` | `finish: "tool-calls"` | Value mapping |
+| `finish: "end_turn"` | `finish: "stop"` | Value mapping |
+| `tool-invocation.input` (string) | `tool-invocation.input` (object) | `JSON.parse()` with fallback |
+| `tool-invocation.state: "pending"` | `state: "running"` | Normalize to valid states |
+
+## Part Types
+
+### Input Part Types
+
+| type | fields | description |
+|------|--------|-------------|
+| `text` | `{ type, text, id?, sessionID?, messageID? }` | Text content from user or assistant |
+| `tool-use` | `{ type, id, name, input: Record<string,any> }` | Tool call from assistant |
+| `step-start` | `{ type }` | Step boundary marker |
+| `reasoning` | `{ type, text }` | Reasoning/thinking content |
+| `step-finish` | `{ type }` | Step boundary end marker |
+| `patch` | `{ type, [key: string]: unknown }` | Patch/diff content |
+
+### Output Part Types
 
 | type | fields | description |
 |------|--------|-------------|
 | `thinking` | `{ type, text }` | Model's chain-of-thought |
 | `text` | `{ type, text }` | Assistant's text response |
-| `tool-invocation` | `{ type, tool: string, input: Record<string,any>, state: "completed"\|"error"\|"running", output: { structured: any, content: Array<{type,text}> } }` | Tool call with result |
+| `tool-invocation` | `{ type, tool: string, input: Record<string,any>, state: "completed"\|"error"\|"running", output?: { structured: any, content: Array<{type,text}> } }` | Tool call with result |
 
 ## Architecture
 
@@ -113,11 +223,14 @@ visualizer/
 └── src/
     ├── main.tsx                # Entry point
     ├── App.tsx                 # Root layout (header + collapsible sidebar + main)
-    ├── types.ts                # TypeScript interfaces for JSONL schema
-    ├── parser.ts               # JSONL parser → structured Turn[]
+    ├── types.ts                # TypeScript interfaces (unified + raw for both formats)
+    ├── parser.ts               # Format detection + JSONL parser → Turn[]
+    ├── adapters/
+    │   ├── opencode.ts         # OpenCode adapter (passthrough, minimal conversion)
+    │   └── claude-code.ts      # Claude Code adapter (message/part/finish conversion)
     ├── components/
     │   ├── Header.tsx          # Top bar: session info, turn navigation
-    │   ├── FileLoader.tsx      # Drop zone / file picker + file list
+    │   ├── FileLoader.tsx      # Drop zone / file picker + file list with source badge
     │   ├── TurnView.tsx        # Single turn: 2-column layout (system left, chat+tools right)
     │   ├── SystemPrompts.tsx   # Collapsible system prompt viewer
     │   ├── ChatHistory.tsx     # Message bubbles (user/assistant) + thinking parts
@@ -126,7 +239,7 @@ visualizer/
     │   ├── Collapsible.tsx     # Reusable collapsible section
     │   └── Badge.tsx           # Role/status badges
     └── hooks/
-        └── useJsonlParser.ts   # Parse + state management (multi-file)
+        └── useJsonlParser.ts   # Parse + state management (multi-file, per-file source)
 ```
 
 ## Page Layout
@@ -149,34 +262,40 @@ Main content area has a **collapsible sidebar** (~16.67% width, min 140px, max 2
 │  zone]   │  │  │   N prompt(s)  │  │  │ ┌─────────────────────────┐││
 │          │  │  │                │  │  │ │🟢 ASSISTANT  agent      │││
 │ ┌──────┐ │  │  │ ▼ Prompt 1     │  │  │ │ green left border       │││
-│ │file1 │ │  │  │   N chars      │  │  │ │ "response text..."      │││
-│ │(active│ │  │  │ ▼ Prompt 2     │  │  │ ├─────────────────────────┤││
-│ │ yellow│ │  │  │   N chars      │  │  │ │🔵 USER  agent           │││
+│ │[OC]   │ │  │  │   N chars      │  │  │ │ "response text..."      │││
+│ │file1  │ │  │  │ ▼ Prompt 2     │  │  │ ├─────────────────────────┤││
+│ │(active│ │  │  │   N chars      │  │  │ │🔵 USER  agent           │││
 │ └──────┘ │  │  └────────────────┘  │  │ │ blue left border         │││
 │ ┌──────┐ │  │  ~N tokens           │  │ │ "user message..."        │││
-│ │file2 │ │  └──────────────────────┘  │ └─────────────────────────┘││
-│ └──────┘ │                            │  ┌───────────────────────────┐│
-│          │                            │  │ 🔧 Tool Invocations      ││
-│ [◀/▶     │                            │  │    N call(s)              ││
-│  toggle] │                            │  │ ┌─────────────────────────┐│
-│          │                            │  │ │▼ >_ bash  [COMPLETED]  ││
-│          │                            │  │ │ INPUT:                  ││
-│          │                            │  │ │   command: find ...     ││
-│          │                            │  │ │ OUTPUT:                 ││
-│          │                            │  │ │   ./.opencode/...       ││
+│ │[CC]   │ │  └──────────────────────┘  │ └─────────────────────────┘││
+│ │file2  │ │                            │  ┌───────────────────────────┐│
+│ └──────┘ │                            │  │ 🔧 Tool Invocations      ││
+│          │                            │  │    N call(s)              ││
+│ [◀/▶     │                            │  │ ┌─────────────────────────┐││
+│  toggle] │                            │  │ │▼ >_ bash  [COMPLETED]  │││
+│          │                            │  │ │ INPUT:                  │││
+│          │                            │  │ │   command: find ...     │││
+│          │                            │  │ │ OUTPUT:                 │││
+│          │                            │  │ │   ./.opencode/...       │││
 │          │                            │  │ └─────────────────────────┘│
-│          │                            │  │ Sysprompt:N Chat:N I:Z   │
-│          │                            │  │ O:W Cache R:X Cache W:Y   │
+│          │                            │  │ Sysprompt:N Chat:N I:Z   ││
+│          │                            │  │ O:W Cache R:X Cache W:Y   ││
 │          │                            │  └───────────────────────────┘│
 └──────────┴──────────────────────────────────────────────────────────┘
 ```
+
+### Source Badges
+
+Each file in the sidebar displays a source badge:
+- **OC** (blue `user` variant) — OpenCode format
+- **CC** (gray `system` variant) — Claude Code format
 
 ## Component Design
 
 ### Header
 - Yellow background (`--md-sunbeam`)
 - Left: folder icon + "OpenCode Visualizer" title + session ID (truncated at 20 chars, gray)
-- Center: Turn navigation `< Turn N / M >` with rounded-square arrow buttons
+- Center: Turn navigation `< Turn N / M >` with rounded-square arrow buttons (**hidden when no files loaded**)
 - Right: Timestamp (gray) + agent badge (green `#22c55e` with white text)
 
 ### Sidebar (white `--md-cloud`, ~16.67% width, min 140px, max 220px)
@@ -185,6 +304,7 @@ Main content area has a **collapsible sidebar** (~16.67% width, min 140px, max 2
 - **FileLoader**:
   - Top: Drop zone with dashed gray border + "Drop files or click to add" text
   - Bottom: List of loaded files, each as a button (active file highlighted in `--md-sunbeam` yellow, others in `--md-cloud` white)
+  - Each file shows source badge (`[OC]` or `[CC]`) + filename
   - Accepts `.jsonl` files only
   - Supports multiple files with drag-and-drop or click-to-upload
 
@@ -256,11 +376,13 @@ Main content area has a **collapsible sidebar** (~16.67% width, min 140px, max 2
 
 ```
 File drop/select → FileReader.readAsText → parser.ts
+  → detectFormat(content) → 'opencode' | 'claude-code'
+  → dispatch to appropriate adapter
   → Pair turn_start + turn_complete by turnIndex
   → Turn[] array stored in React state (per file)
 
 Multi-file state:
-  files: LoadedFile[]          → each { name, turns }
+  files: LoadedFile[]          → each { name, turns, source }
   activeFileIndex              → which file is displayed
   selectFile(index)            → switch files, resets to turn 0
   loadFile(file)               → auto-selects new file, jumps to last turn
@@ -269,11 +391,35 @@ Turn navigation (prev/next) → activeTurnIndex state
   → TurnView renders Turn[activeTurnIndex]
 
 Each Turn contains:
+  - source: LogSource          → File badge display
   - system: string[]           → SystemPrompts
   - inputMessages: Message[]   → ChatHistory
   - outputParts: OutputPart[]  → ChatHistory (text+thinking) + ToolInvocations
   - outputMeta: OutputMessage  → Header agent display + ToolInvocations token footer
 ```
+
+## Parsing Logic
+
+1. Read file content as text
+2. `detectFormat()`: find first `turn_start` line, inspect `input.messages[0]` keys
+   - `info` + `parts` → OpenCode
+   - `message` + `uuid` → Claude Code
+   - Default fallback → OpenCode
+3. Parse lines, separate into `starts` and `completes` maps keyed by `turnIndex`
+4. For each start, find matching complete; skip incomplete turns
+5. Dispatch to appropriate adapter:
+   - **OpenCode**: `parseTurn(start, complete)` — minimal conversion (fields already match)
+   - **Claude Code**: `parseTurn(start, complete)` — converts message structure, finish values, tool input format
+6. Build unified `Turn` objects, sort by `turnIndex` ascending
+
+### Claude Code Adapter Conversion Rules
+
+| Step | What | How |
+|------|------|-----|
+| Message conversion | `ClaudeCodeMessage → Message` | Extract text from `content` (string or array), map `uuid` to `info.id`, `timestamp` to `info.time.created` |
+| Finish mapping | `"end_turn" → "stop"`, `"tool_use" → "tool-calls"` | Enum conversion |
+| Tool input | JSON string → object | `JSON.parse()` with fallback to `{ raw: string }` |
+| Output parts | Pass through for `thinking`/`text`/`tool-invocation` | Direct mapping, normalize `state` values |
 
 ## Tech Stack
 
@@ -286,29 +432,20 @@ Each Turn contains:
 | Styling | Plain CSS (design tokens) | No extra deps, uses existing tokens |
 | State | React useState/useReducer | Simple enough, no external state lib |
 
-## Parsing Logic
-
-1. Read file line by line, parse each as JSON
-2. Separate into `starts` and `completes` maps keyed by `turnIndex`
-3. For each start, find matching complete by `turnIndex`; skip incomplete turns
-4. For each pair, build a `Turn`:
-   - `system`: from `turn_start.input.system`
-   - `inputMessages`: from `turn_start.input.messages` (includes user + prior assistant messages)
-   - `outputParts`: from `turn_complete.output.parts`
-   - `outputMeta`: from `turn_complete.output.message` (tokens, cost, model, agent)
-5. Sort turns by `turnIndex` ascending
-
 ## Key Design Decisions
 
-1. **Scrollable panels**: Each card (SystemPrompts, ChatHistory, ToolInvocations) has `scrollable` class with `overflow-y: auto`
-2. **Markdown everywhere**: All text content (prompts, messages, tool descriptions, output) rendered via MarkdownRenderer
-3. **Collapsible sections**: Each panel has an expand/collapse toggle in its header. Individual items use `Collapsible` component with parent-controlled override.
-4. **Newest-first ordering**: All items in all three panels are sorted in reverse order of appearance
-5. **Token estimation**: System prompts use rough estimation (~4 chars/token); output tokens come from metadata
-6. **No backend**: Pure client-side file parsing — no server needed
-7. **Multi-file support**: Sidebar allows loading multiple JSONL files and switching between them
-8. **Collapsible sidebar**: Sidebar can be toggled to maximize content area
-9. **Thinking parts**: Output `thinking` parts are grouped into the following text reply, rendered with a yellow background inside the assistant bubble rather than as separate entries
+1. **Adapter pattern for multi-format support**: Each log source has its own adapter implementing the same conversion signature `(start, complete) → Turn`. Adding a new format requires only a new adapter file + a detection rule in `detectFormat()`.
+2. **Auto-detection over manual selection**: Format is detected from content, so users don't need to specify the source. Source badges in the sidebar confirm detection.
+3. **Unified Turn interface**: UI components never touch raw JSONL types — they only consume the unified `Turn`, `Message`, `OutputPart` types. This means format differences are fully encapsulated in the adapter layer.
+4. **Scrollable panels**: Each card (SystemPrompts, ChatHistory, ToolInvocations) has `scrollable` class with `overflow-y: auto`
+5. **Markdown everywhere**: All text content (prompts, messages, tool descriptions, output) rendered via MarkdownRenderer
+6. **Collapsible sections**: Each panel has an expand/collapse toggle in its header. Individual items use `Collapsible` component with parent-controlled override.
+7. **Newest-first ordering**: All items in all three panels are sorted in reverse order of appearance
+8. **Token estimation**: System prompts use rough estimation (~4 chars/token); output tokens come from metadata
+9. **No backend**: Pure client-side file parsing — no server needed
+10. **Multi-file support**: Sidebar allows loading multiple JSONL files (mixed formats) and switching between them
+11. **Collapsible sidebar**: Sidebar can be toggled to maximize content area
+12. **Thinking parts**: Output `thinking` parts are grouped into the following text reply, rendered with a yellow background inside the assistant bubble rather than as separate entries
 
 ## Interactions & Animations
 

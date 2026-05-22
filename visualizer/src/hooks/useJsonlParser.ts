@@ -1,10 +1,11 @@
 import { useState, useCallback } from 'react';
-import { parseJsonl } from '../parser';
-import type { Turn } from '../types';
+import { parseJsonl, detectFormat } from '../parser';
+import type { Turn, LogSource } from '../types';
 
 export interface LoadedFile {
   name: string;
   turns: Turn[];
+  source: LogSource;
 }
 
 export interface UseJsonlParserReturn {
@@ -33,6 +34,7 @@ export function useJsonlParser(): UseJsonlParserReturn {
     reader.onload = (e) => {
       try {
         const text = e.target?.result as string;
+        const source = detectFormat(text);
         const parsed = parseJsonl(text);
         if (parsed.length === 0) {
           setError('No valid turns found in file');
@@ -40,7 +42,7 @@ export function useJsonlParser(): UseJsonlParserReturn {
         }
 
         setFiles((prev) => {
-          const newFiles = [...prev, { name: file.name, turns: parsed }];
+          const newFiles = [...prev, { name: file.name, turns: parsed, source }];
           // Auto-select newly added file
           setActiveFileIndex(newFiles.length - 1);
           setActiveTurnIndex(parsed.length - 1);
